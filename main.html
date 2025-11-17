@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Aira</title>
+
+  <!-- PDF.js from CDN for client-side PDF text extraction -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.14.305/pdf.min.js"></script>
+
+  <style>
+    :root{
+      --bg: #000;
+      --panel: #0f0f0f;
+      --muted: #1a1a1a;
+      --blue: #3B82F6;
+      --text: #e6e6e6;
+      --input-bg: #0f0f0f;
+      --border: rgba(59,130,246,0.9);
+    }
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Arial;color:var(--text);background:var(--bg);}
+    .app {
+      display:flex;flex-direction:column;height:100vh;
+    }
+
+    header{
+      padding:12px 18px;border-bottom:1px solid #111;background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);
+      display:flex;align-items:center;gap:12px;
+    }
+    header h1{font-size:16px;margin:0;font-weight:600;letter-spacing:0.2px}
+    header p{margin:0;color:#9aa0a6;font-size:13px}
+
+    #chat-container{
+      flex:1; padding:20px; overflow:auto; display:flex;flex-direction:column; gap:12px;
+    }
+
+    .message {
+      max-width:72%;
+      padding:12px 14px;
+      border-radius:14px;
+      border:1px solid var(--border);
+      line-height:1.45;
+    }
+    .bot { align-self:flex-start; background:#0b0b0b; }
+    .user { align-self:flex-end; background:#121212; }
+
+    .meta { font-size:12px;color:#9aa0a6;margin-bottom:8px; }
+
+    /* Input area */
+    #input-area{
+      display:flex; gap:10px; padding:14px; align-items:center;
+      border-top:1px solid #111; background:var(--bg);
+    }
+
+    /* Upload + button */
+    .upload-btn {
+      width:44px; height:44px; border-radius:10px; border:1px solid var(--border);
+      background:linear-gradient(180deg, #070707, #0f0f0f);
+      display:flex;align-items:center;justify-content:center; cursor:pointer;
+      font-weight:700;color:var(--blue); font-size:22px;
+    }
+    .upload-btn:hover { box-shadow:0 0 8px rgba(59,130,246,0.12); transform:translateY(-1px); }
+
+    /* Hidden file input */
+    input[type="file"]{ display:none; }
+
+    /* Text input */
+    #user-input {
+      flex:1; padding:12px 14px; border-radius:10px; background:var(--input-bg);
+      border:1px solid var(--border); color:var(--text); font-size:15px; outline:none;
+    }
+
+    button#send-btn{
+      padding:10px 16px;border-radius:10px;background:linear-gradient(180deg,var(--blue),#2563EB);
+      color:#fff;border:none;font-weight:600;cursor:pointer;
+    }
+    button#send-btn:active{ transform:translateY(1px); }
+
+    /* Previews */
+    .attachments {
+      display:flex; gap:10px; margin-top:8px; flex-wrap:wrap;
+    }
+    .attach {
+      background:#070707;border:1px solid #222;padding:8px;border-radius:10px; width:160px;
+      display:flex;flex-direction:column; gap:8px;
+    }
+    .attach img{ max-width:100%; border-radius:6px; display:block; }
+    .attach .filename{ font-size:13px; color:#cfcfcf; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    .attach .remove { font-size:13px; color:#ff7b7b; cursor:pointer; align-self:flex-end; }
+
+    /* small help text */
+    .hint{ font-size:13px;color:#9aa0a6;padding:10px 18px; border-top:1px solid #111; }
+
+    /* responsive */
+    @media (max-width:640px){
+      .attach{ width:140px; }
+      #user-input{ font-size:14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div>
+        <h1>Aira</h1>
+        <p>PDFs are read client-side</p>
+      </div>
+    </header>
+
+    <main id="chat-container" role="log" aria-live="polite"></main>
+
+    <div id="input-area">
+      <!-- Upload button -->
+      <label class="upload-btn" title="Upload image or PDF" id="uploadLabel">+</label>
+      <input id="file-input" type="file" accept="application/pdf,image/*" multiple />
+
+      <!-- Message input -->
+      <input id="user-input" type="text" placeholder="Message…" aria-label="Message input" />
+
+      <button id="send-btn">Send</button>
+    </div>
+
+    <div class="hint">
+      PDFs: text is extracted in-browser. Images: previewed and sent as base64 (no OCR included).
+    </div>
+  </div>
+
+  <script>
+  // ======== Configuration - REPLACE YOUR KEY SAFELY ========
+  const API_KEY = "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"; // <-- replace with your key locally
+
+  // ======== DOM refs ========
+  const chatContainer = document.getElementById("chat-container");
+  const input = document.getElementById("user-input");
+  const sendBtn = document.getElementById("send-btn");
+  const fileInput = document.getElementById("file-input");
+  const uploadLabel = document.getElementById("uploadLabel");
+
+  // store attachments as { file, type: 'pdf'|'image', preview?, text? , dataUrl? }
+  const attachments = [];
+
+  // ======== Helpers ========
+  function addMessage(text, sender, meta=null) {
+    const node = document.createElement("div");
+    node.className = "message " + sender;
+    if (meta) {
+      const m = document.createElement("div");
+      m.className = "meta";
+      m.innerText = meta;
+      node.appendChild(m);
+    }
+    const content = document.createElement("div");
+    content.innerText = text;
+    node.appendChild(content);
+    chatContainer.appendChild(node);
+    chatContainer.scrollTop = chatContainer.scrollHeight;
+    return node;
+  }
+
+  function renderAttachmentsPreview(){
+    // remove existing preview area (if any)
+    const existing = document.querySelector(".attachments");
+    if (existing) existing.remove();
+    if (attachments.length === 0) return;
+
+    const area = document.createElement("div");
+    area.className = "attachments";
+    attachments.forEach((a, idx) => {
+      const card = document.createElement("div");
+      card.className = "attach";
+
+      const filename = document.createElement("div");
+      filename.className = "filename";
+      filename.innerText = a.file.name;
+
+      const remove = document.createElement("div");
+      remove.className = "remove";
+      remove.innerText = "Remove";
+      remove.onclick = () => { attachments.splice(idx,1); renderAttachmentsPreview(); };
+
+      if (a.type === "image") {
+        const img = document.createElement("img");
+        img.src = a.dataUrl || "";
+        card.appendChild(img);
+      } else if (a.type === "pdf") {
+        const p = document.createElement("div");
+        p.style.fontSize = "13px";
+        p.style.color = "#cfcfcf";
+        p.style.maxHeight = "72px";
+        p.style.overflow = "auto";
+        p.innerText = a.text ? a.text.slice(0,400) + (a.text.length>400? "…":"") : "PDF preview (no text extracted)";
+        card.appendChild(p);
+      }
+
+      card.appendChild(filename);
+      card.appendChild(remove);
+      area.appendChild(card);
+    });
+
+    document.querySelector("main").insertAdjacentElement("afterend", area);
+  }
+
+  // ======== PDF extraction (pdf.js) ========
+  async function extractTextFromPDF(arrayBuffer){
+    // pdfjs loaded from CDN -> global pdfjsLib
+    try {
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      let fullText = "";
+      for (let i=1;i<=pdf.numPages;i++){
+        const page = await pdf.getPage(i);
+        const txt = await page.getTextContent();
+        const pageText = txt.items.map(it => it.str).join(" ");
+        fullText += (fullText ? "\n\n" : "") + pageText;
+      }
+      return fullText.trim();
+    } catch (err) {
+      console.error("PDF extract error:", err);
+      return "";
+    }
+  }
+
+  // ======== File handling ========
+  uploadLabel.addEventListener("click", ()=> fileInput.click());
+  fileInput.addEventListener("change", async (ev) => {
+    const files = Array.from(ev.target.files || []);
+    for (const f of files){
+      const lower = f.type || "";
+      if (lower === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")){
+        // read as arraybuffer and extract text
+        const arr = await f.arrayBuffer();
+        addMessage("Added PDF: " + f.name, "user", "attachment");
+        const text = await extractTextFromPDF(arr);
+        attachments.push({ file: f, type: "pdf", text, dataUrl: null });
+      } else if (lower.startsWith("image/")){
+        // read as dataURL for preview & sending
+        const reader = new FileReader();
+        const dataUrl = await new Promise((res, rej) => {
+          reader.onload = () => res(reader.result);
+          reader.onerror = rej;
+          reader.readAsDataURL(f);
+        });
+        addMessage("Added image: " + f.name, "user", "attachment");
+        attachments.push({ file: f, type: "image", text: null, dataUrl });
+      } else {
+        // unsupported, skip
+        addMessage("Skipped unsupported file type: " + f.name, "bot");
+      }
+    }
+    renderAttachmentsPreview();
+    // reset input so same file can be uploaded again if needed
+    fileInput.value = "";
+  });
+
+  // ======== Send message ========
+  sendBtn.addEventListener("click", sendMessage);
+  input.addEventListener("keydown", (e)=> { if (e.key === "Enter") sendMessage(); });
+
+  async function sendMessage(){
+    const text = input.value.trim();
+    if (!text && attachments.length === 0) return;
+
+    // Show user's message bubble
+    const userNode = addMessage(text || "(attachment)", "user", new Date().toLocaleString());
+
+    // If attachments present, show a small summary below user message
+    if (attachments.length>0){
+      const summary = attachments.map(a => `${a.type.toUpperCase()}: ${a.file.name}`).join(" • ");
+      const sNode = document.createElement("div"); sNode.className = "meta"; sNode.innerText = summary;
+      userNode.appendChild(sNode);
+    }
+
+    input.value = "";
+
+    // Show bot "Thinking…"
+    const thinkingNode = addMessage("...", "bot");
+
+    // Prepare payload: include text + extracted PDF text + image base64 attachments
+    // We'll create a single message string combining them (client-side aggregation).
+    let combined = text;
+    for (const a of attachments){
+      if (a.type === "pdf"){
+        combined += "\n\n[PDF ATTACHMENT: " + a.file.name + "]\n" + (a.text || "[no extracted text]");
+      } else if (a.type === "image"){
+        combined += "\n\n[IMAGE ATTACHMENT: " + a.file.name + "]\n" + (a.dataUrl ? ("(image attached as base64)") : "[no data]");
+      }
+    }
+
+    // Build request body. Note: Perplexity API schema may differ; this is a reasonable attempt:
+    const body = {
+      model: "sonar",
+      messages: [
+        { role: "user", content: combined }
+      ],
+      // attachments: optional friendly field — some APIs accept it; Perplexity may or may not.
+      attachments: attachments.map(a => ({
+        filename: a.file.name,
+        mime_type: a.file.type || (a.type === "pdf" ? "application/pdf" : "application/octet-stream"),
+        // For pdf we don't attach binary; we already included extracted text above.
+        data: a.type === "image" ? a.dataUrl : undefined
+      }))
+    };
+
+    try {
+      const resp = await fetch("https://api.perplexity.ai/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${API_KEY}`
+        },
+        body: JSON.stringify(body)
+      });
+
+      if (!resp.ok){
+        const txt = await resp.text();
+        thinkingNode.innerText = "Error: " + resp.status + " — " + txt.slice(0,500);
+        return;
+      }
+      const data = await resp.json();
+      // safe access
+      const botReply = data.choices?.[0]?.message?.content ?? data.output ?? JSON.stringify(data).slice(0,800);
+      thinkingNode.innerText = botReply;
+    } catch (err){
+      console.error(err);
+      thinkingNode.innerText = "Network or parsing error. See console.";
+    } finally {
+      // clear attachments after send (optional)
+      attachments.length = 0;
+      renderAttachmentsPreview();
+    }
+  }
+  </script>
+</body>
+</html>
